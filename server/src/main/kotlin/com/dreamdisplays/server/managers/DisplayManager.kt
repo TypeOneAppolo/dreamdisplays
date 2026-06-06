@@ -4,7 +4,7 @@ import io.github.arsmotorin.ofrat.FabricOnly
 import io.github.arsmotorin.ofrat.PaperOnly
 
 import com.dreamdisplays.server.Main.Companion.config
-import com.dreamdisplays.server.Main.Companion.getInstance
+import com.dreamdisplays.server.Main.Companion.logger
 import com.dreamdisplays.server.Server
 import com.dreamdisplays.server.datatypes.DisplayData
 import com.dreamdisplays.server.datatypes.FabricDisplayData
@@ -39,23 +39,23 @@ import java.util.function.Consumer
  * Manages all displays on the server. Handles registration, deletion, overlap detection,
  * receiver lookup, and report rate-limiting.
  */
-@NullMarked object DisplayManager {
+@NullMarked class DisplayManager(private val storage: StorageManager) : IDisplayManager {
     private val displays: MutableMap<UUID, DisplayData> = ConcurrentHashMap()
     private val reportTime: MutableMap<UUID, Long> = ConcurrentHashMap()
 
     /** Returns the display registered under [id], or null if none exists. */
-    @JvmStatic fun getDisplayData(id: UUID?): DisplayData? = displays[id]
+    override fun getDisplayData(id: UUID?): DisplayData? = displays[id]
 
     /** Returns a snapshot list of all currently registered displays. */
-    fun getDisplays(): List<DisplayData> = displays.values.toList()
+    override fun getDisplays(): List<DisplayData> = displays.values.toList()
 
     /** Bulk-registers displays loaded from storage without sending any updates. */
-    fun register(list: List<DisplayData>) {
+    override fun register(list: List<DisplayData>) {
         list.forEach { displays[it.id] = it }
     }
 
     /** Removes the display referenced by [id], if it exists. */
-    @JvmStatic fun delete(id: UUID) {
+    override fun delete(id: UUID) {
         val data = displays[id] ?: return
         when (data) {
             is PaperDisplayData -> delete(data)
@@ -167,7 +167,7 @@ import java.util.function.Consumer
 
     /** Removes [displayData] from storage and the registry and notifies nearby clients. */
     @PaperOnly fun delete(displayData: PaperDisplayData) {
-        runAsync { getInstance().storage.deleteDisplay(displayData) }
+        runAsync { storage.deleteDisplay(displayData) }
         @Suppress("UNCHECKED_CAST")
         sendDelete(getReceivers(displayData) as MutableList<Player?>, displayData.id)
         displays.remove(displayData.id)
@@ -177,7 +177,7 @@ import java.util.function.Consumer
      * Posts a report about display [id] to the configured webhook, respecting per-display cooldown
      * and informing [player] about the outcome.
      */
-    @PaperOnly @JvmStatic fun report(id: UUID, player: Player) {
+    @PaperOnly fun report(id: UUID, player: Player) {
         val displayData = displays[id] as? PaperDisplayData ?: return
         if (isReportThrottled(id, config.settings.reportCooldown.toLong())) {
             MessageUtil.sendMessage(player, "reportTooQuickly")
@@ -192,7 +192,7 @@ import java.util.function.Consumer
                 )
                 runSync { MessageUtil.sendMessage(player, "reportSent") }
             } catch (e: Exception) {
-                getInstance().logger.warning("Exception while sending report: ${e.message}")
+                logger.warn("Exception while sending report: ${e.message}")
                 runSync { MessageUtil.sendMessage(player, "reportFailed") }
             }
         }
@@ -237,7 +237,7 @@ import java.util.function.Consumer
         }
 
         return removeDisplays(invalidDisplays) { display ->
-            runAsync { getInstance().storage.deleteDisplay(display as PaperDisplayData) }
+            runAsync { storage.deleteDisplay(display as PaperDisplayData) }
         }
     }
 
@@ -296,7 +296,7 @@ import java.util.function.Consumer
     /** Removes [data] from storage and the registry. */
     @FabricOnly fun delete(data: FabricDisplayData) {
         displays.remove(data.id)
-        Server.storage?.deleteDisplay(data)
+        storage.deleteDisplay(data)
     }
 
     /**
@@ -362,7 +362,7 @@ import java.util.function.Consumer
         }
 
         return removeDisplays(invalidDisplays) { display ->
-            Server.storage?.deleteDisplay(display as FabricDisplayData)
+            storage.deleteDisplay(display as FabricDisplayData)
         }
     }
 }

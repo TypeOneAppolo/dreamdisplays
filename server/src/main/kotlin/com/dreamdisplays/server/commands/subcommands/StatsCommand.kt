@@ -2,7 +2,7 @@ package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
-import com.dreamdisplays.server.managers.PlayerManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.mojang.brigadier.context.CommandContext
 import io.github.arsmotorin.ofrat.FabricOnly
@@ -17,13 +17,14 @@ import org.bukkit.entity.Player
  * Handles the `/display stats` command. Prints a per-mod-version breakdown of currently
  * connected players that have reported their client version.
  */
-@PaperOnly class StatsCommand : SubCommand {
+@PaperOnly class StatsCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "stats"
     override val permission = Main.config.permissions.stats
 
     /** Prints a per-mod-version count of currently connected players that have reported a version. */
     override fun execute(sender: CommandSender, args: Array<String?>) {
-        val versions = PlayerManager.getVersions()
+        val ctx = ctxProvider()
+        val versions = ctx.players.getVersions()
         val counts = versions.values
             .filterNotNull()
             .groupingBy { it }
@@ -55,6 +56,7 @@ import org.bukkit.entity.Player
     fun execute(ctx: CommandContext<CommandSourceStack>): Int {
         val player = ctx.source.entity as? ServerPlayer
         val config = Server.config
+        val serverCtx = Server.context
 
         fun msg(key: String): String = config.getMessageForPlayer(player, key) as? String ?: key
         fun format(key: String, vararg values: Any): String {
@@ -62,7 +64,7 @@ import org.bukkit.entity.Player
             return runCatching { String.format(template, *values) }.getOrElse { template }
         }
 
-        val versions = PlayerManager.getVersions()
+        val versions = serverCtx.players.getVersions()
         val counts = versions.values
             .filterNotNull()
             .groupingBy { it }

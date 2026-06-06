@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Tracks player block selections used when creating a new display. Stores the first and
  * second corner positions and exposes helpers to validate and reset the current selection.
  */
-object SelectionManager {
+class SelectionManager {
     val selectionPoints: MutableMap<UUID, SelectionData> = ConcurrentHashMap()
 
     /** Records the first selection corner for [player] and resets stale state if the world changed. */
@@ -47,7 +47,7 @@ object SelectionManager {
         MessageUtil.sendMessage(player, "firstPointSelected")
     }
 
-    /** Records the second selection corner, validating the worlds match the first point. */
+    /** Records the second selection corner, validating that the worlds match the first point. */
     @PaperOnly fun setSecondPoint(player: Player, loc: Location) {
         val sel = selectionPoints[player.uniqueId] as? PaperSelectionData ?: return
         if (sel.pos1 == null || sel.pos1?.world != loc.world) {
@@ -63,7 +63,7 @@ object SelectionManager {
         MessageUtil.sendMessage(player, "secondPointSelected")
     }
 
-    /** Records the second selection corner, validating the worlds match the first point. */
+    /** Records the second selection corner, validating that the worlds match the first point. */
     @FabricOnly fun setSecondPoint(player: ServerPlayer, pos: BlockPos, worldKey: String) {
         val sel = selectionPoints[player.uuid] as? FabricSelectionData ?: return
         if (sel.pos1 == null || sel.worldKey != worldKey) {

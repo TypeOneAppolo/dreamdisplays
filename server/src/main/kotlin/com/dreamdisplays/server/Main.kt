@@ -6,6 +6,8 @@ import com.dreamdisplays.server.listeners.FabricPlayerListener
 import com.dreamdisplays.server.listeners.FabricProtectionListener
 import com.dreamdisplays.server.listeners.FabricSelectionListener
 import com.dreamdisplays.server.managers.DisplayManager
+import com.dreamdisplays.server.managers.PlayerManager
+import com.dreamdisplays.server.managers.SelectionManager
 import com.dreamdisplays.server.managers.StateManager
 import com.dreamdisplays.server.managers.StorageManager
 import com.dreamdisplays.server.meta.FabricUpdater
@@ -45,14 +47,15 @@ import org.slf4j.LoggerFactory
  */
 @Suppress("UnstableApiUsage")
 @PaperOnly @NullMarked class Main : JavaPlugin() {
-    lateinit var storage: StorageManager
-
     /** Captures the plugin instance, loads config, and registers `Brigadier` commands before any worlds load. */
     override fun onLoad() {
         instance = this
         Companion.config = Config(this)
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
-            event.registrar().register(CommandRegistrar.buildDisplayCommand(), "Main Dream Displays command")
+            event.registrar().register(
+                CommandRegistrar.buildDisplayCommand { Companion.context },
+                "Main Dream Displays command"
+            )
         }
     }
 
@@ -66,7 +69,7 @@ import org.slf4j.LoggerFactory
         doDisable()
     }
 
-    /** Initializes scheduler, storage, listeners, channels, and metrics. Safe to call from a reload. */
+    /** Initializes scheduler, storage, managers, listeners, channels, and metrics. Safe to call from a reload. */
     fun doEnable() {
         @Suppress("DEPRECATION")
         logger.info("Enabling Dream Displays ${description.version}...")
@@ -74,17 +77,25 @@ import org.slf4j.LoggerFactory
         Scheduler.init(this)
 
         val s = Companion.config.storage
-        storage = StorageManager(
+        val storage = StorageManager(
             type = s.type, dataDir = dataFolder, tablePrefix = s.tablePrefix,
             host = s.host, port = s.port, database = s.database,
             username = s.username, password = s.password,
         )
         storage.createSchema()
-        DisplayManager.register(storage.loadAllPaperDisplays())
 
-        ListenerRegistrar.registerListeners(this)
-        ChannelRegistrar.registerChannels(this)
-        SchedulerRegistrar.runRepeatingTasks(this)
+        val display = DisplayManager(storage)
+        display.register(storage.loadAllPaperDisplays())
+
+        val selection = SelectionManager()
+        val state = StateManager(display)
+        val players = PlayerManager()
+
+        Companion.context = ServerContext(display, selection, state, players, storage)
+
+        ListenerRegistrar.registerListeners(this, Companion.context)
+        ChannelRegistrar.registerChannels(this, Companion.context)
+        SchedulerRegistrar.runRepeatingTasks(this, Companion.context)
 
         Metrics(this, 26488)
     }
@@ -92,9 +103,9 @@ import org.slf4j.LoggerFactory
     /** Persists state and tears down resources. Safe to call from a reload. */
     fun doDisable() {
         logger.info("Disabling Dream Displays ${pluginMeta.version}...")
-        if (::storage.isInitialized) {
-            DisplayManager.save { data: PaperDisplayData -> storage.saveDisplay(data) }
-            storage.disconnect()
+        if (Companion.isContextInitialized) {
+            Companion.context.display.save { data: PaperDisplayData -> Companion.context.storage.saveDisplay(data) }
+            Companion.context.storage.disconnect()
         }
     }
 
@@ -113,6 +124,10 @@ import org.slf4j.LoggerFactory
         }
 
         private lateinit var instance: Main
+        lateinit var context: ServerContext
+
+        /** Returns `true` when [context] has been initialized (i.e. `doEnable` has run). */
+        val isContextInitialized: Boolean get() = ::context.isInitialized
     }
 }
 
@@ -143,22 +158,33 @@ import org.slf4j.LoggerFactory
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             serverInstance = server
             val s = configInstance.storage
-            storageInstance = StorageManager(
+            val storage = StorageManager(
                 type = s.type, dataDir = FabricLoader.getInstance().configDir.resolve("dreamdisplays").toFile(),
                 tablePrefix = s.tablePrefix,
                 host = s.host, port = s.port, database = s.database,
                 username = s.username, password = s.password,
             )
-            storageInstance!!.createSchema()
-            DisplayManager.register(storageInstance!!.loadAllFabricDisplays())
+            storage.createSchema()
+
+            val display = DisplayManager(storage)
+            display.register(storage.loadAllFabricDisplays())
+
+            val selection = SelectionManager()
+            val state = StateManager(display)
+            val players = PlayerManager()
+
+            ctxInstance = ServerContext(display, selection, state, players, storage)
+
             logger.info("Server started. Storage connected.")
             startRepeatingTasks(server)
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
             logger.info("Server stopping. Saving displays...")
-            DisplayManager.save { storageInstance?.saveDisplay(it) }
-            storageInstance?.disconnect()
+            ctxInstance?.let { ctx ->
+                ctx.display.save { ctx.storage.saveDisplay(it) }
+                ctx.storage.disconnect()
+            }
         }
 
         logger.info("Server-side initialization complete.")
@@ -203,8 +229,10 @@ import org.slf4j.LoggerFactory
                 try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
                 runCatching {
                     server.execute {
-                        DisplayManager.updateAllDisplays(server)
-                        StateManager.tickBroadcast(server)
+                        ctxInstance?.let { ctx ->
+                            ctx.display.updateAllDisplays(server)
+                            ctx.state.tickBroadcast(server)
+                        }
                     }
                 }
             }
@@ -245,7 +273,9 @@ import org.slf4j.LoggerFactory
 
         private lateinit var configInstance: FabricConfig
         private var serverInstance: MinecraftServer? = null
-        private var storageInstance: StorageManager? = null
+
+        /** Active server context, available after `SERVER_STARTED`. */
+        private var ctxInstance: ServerContext? = null
 
         val config: FabricConfig
             get() = configInstance
@@ -253,7 +283,18 @@ import org.slf4j.LoggerFactory
         val server: MinecraftServer?
             get() = serverInstance
 
+        /**
+         * Returns the live [ServerContext]. Throws if called before `SERVER_STARTED`
+         * (i.e. before storage is connected and managers are wired).
+         */
+        val context: ServerContext
+            get() = ctxInstance ?: error("DreamDisplays ServerContext is not yet initialized.")
+
+        /**
+         * Convenience accessor kept for call-sites that previously used `Server.storage`.
+         * Prefer `Server.context.storage` in new code.
+         */
         val storage: StorageManager?
-            get() = storageInstance
+            get() = ctxInstance?.storage
     }
 }

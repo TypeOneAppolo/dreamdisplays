@@ -5,6 +5,7 @@ import io.github.arsmotorin.ofrat.PaperOnly
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.commands.subcommands.*
 import com.dreamdisplays.server.utils.net.ServerPacketHandler
 import com.mojang.brigadier.Command
@@ -23,34 +24,35 @@ import java.util.Locale
 @Suppress("UnstableApiUsage")
 @PaperOnly object CommandRegistrar {
     /** Builds the full `Brigadier` tree for the `/display` command with all subcommands. */
-    fun buildDisplayCommand(): LiteralCommandNode<CommandSourceStack> = Commands.literal("display")
-        .executes { ctx ->
-            HelpCommand().execute(ctx.source.sender, emptyArray())
-            Command.SINGLE_SUCCESS
-        }
-        .then(simple("help", HelpCommand()))
-        .then(
-            simple(
-                "create",
-                CreateCommand()
-            ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.create) })
-        .then(
-            simple(
-                "delete",
-                DeleteCommand()
-            ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.delete) })
-        .then(
-            simple(
-                "info",
-                InfoCommand()
-            ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.info) })
-        .then(simple("stats", StatsCommand()) { it.sender.hasPermission(Main.config.permissions.stats) })
-        .then(simple("reload", ReloadCommand()) { it.sender.hasPermission(Main.config.permissions.reload) })
-        .then(videoSubCommand())
-        .then(listSubCommand())
-        .then(toggleSubCommand("on", OnCommand()))
-        .then(toggleSubCommand("off", OffCommand()))
-        .build()
+    fun buildDisplayCommand(ctxProvider: () -> ServerContext): LiteralCommandNode<CommandSourceStack> =
+        Commands.literal("display")
+            .executes { ctx ->
+                HelpCommand().execute(ctx.source.sender, emptyArray())
+                Command.SINGLE_SUCCESS
+            }
+            .then(simple("help", HelpCommand()))
+            .then(
+                simple(
+                    "create",
+                    CreateCommand(ctxProvider)
+                ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.create) })
+            .then(
+                simple(
+                    "delete",
+                    DeleteCommand(ctxProvider)
+                ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.delete) })
+            .then(
+                simple(
+                    "info",
+                    InfoCommand(ctxProvider)
+                ) { it.sender is Player && it.sender.hasPermission(Main.config.permissions.info) })
+            .then(simple("stats", StatsCommand(ctxProvider)) { it.sender.hasPermission(Main.config.permissions.stats) })
+            .then(simple("reload", ReloadCommand()) { it.sender.hasPermission(Main.config.permissions.reload) })
+            .then(videoSubCommand(ctxProvider))
+            .then(listSubCommand(ctxProvider))
+            .then(toggleSubCommand("on", OnCommand(ctxProvider)))
+            .then(toggleSubCommand("off", OffCommand(ctxProvider)))
+            .build()
 
     /** Builds a simple no-argument subcommand node optionally guarded by a permission check. */
     private fun simple(
@@ -67,13 +69,11 @@ import java.util.Locale
     }
 
     /** Builds the `/display video <url> [lang]` subcommand with greedy argument and language suggestions. */
-    private fun videoSubCommand() = Commands.literal("video")
+    private fun videoSubCommand(ctxProvider: () -> ServerContext) = Commands.literal("video")
         .requires { it.sender is Player && it.sender.hasPermission(Main.config.permissions.video) }
         .then(
-            // greedyString captures the rest of the input (URL + optional lang separated by space)
             Commands.argument("url_and_lang", StringArgumentType.greedyString())
                 .suggests { _, builder ->
-                    // Only suggest lang codes when the input looks like "url lang_prefix"
                     if (builder.remaining.contains(' ')) {
                         val prefix = builder.remaining.substringAfterLast(' ')
                         VideoCommand.languageSuggestions
@@ -87,7 +87,7 @@ import java.util.Locale
                     val parts = raw.split(" ")
                     val url = parts[0]
                     val lang = if (parts.size > 1) parts.last() else ""
-                    VideoCommand().execute(ctx.source.sender, arrayOf("video", url, lang))
+                    VideoCommand(ctxProvider).execute(ctx.source.sender, arrayOf("video", url, lang))
                     Command.SINGLE_SUCCESS
                 }
         )
@@ -113,8 +113,8 @@ import java.util.Locale
         )
 
     /** Builds the `/display list [filter] [value] [page]` subcommand with progressive suggestions. */
-    private fun listSubCommand(): LiteralArgumentBuilder<CommandSourceStack> {
-        val cmd = ListCommand()
+    private fun listSubCommand(ctxProvider: () -> ServerContext): LiteralArgumentBuilder<CommandSourceStack> {
+        val cmd = ListCommand(ctxProvider)
         return Commands.literal("list")
             .requires { it.sender.hasPermission(Main.config.permissions.list) }
             .executes { ctx ->

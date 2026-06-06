@@ -3,11 +3,10 @@ package com.dreamdisplays.server.utils.net
 import com.dreamdisplays.net.Packets
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.datatypes.FabricDisplayData
 import com.dreamdisplays.server.datatypes.SyncData
 import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.StateManager
-import com.dreamdisplays.server.managers.PlayerManager
 import com.dreamdisplays.server.meta.Scheduler
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.YouTubeUtil
@@ -31,7 +30,10 @@ import java.util.*
 /**
  * Handles incoming channels from clients. This is the main entry point for all packet handling.
  */
-@PaperOnly @NullMarked class PacketReceiver(private val plugin: Main) : PluginMessageListener {
+@PaperOnly @NullMarked class PacketReceiver(
+    private val plugin: Main,
+    private val ctx: ServerContext,
+) : PluginMessageListener {
     private val logger = LoggerFactory.getLogger("DreamDisplays/PacketReceiver")
     private val gson by lazy { Gson() }
     private val maxVersionBytes = 128
@@ -50,7 +52,7 @@ import java.util.*
         }
     }
 
-    /** Decodes a sync packet from [player] and forwards it to [StateManager.processSyncPacket]. */
+    /** Decodes a sync packet from [player] and forwards it to [ctx.state.processSyncPacket]. */
     private fun handleSyncPacket(player: Player, message: ByteArray) {
         runCatching {
             DataInputStream(ByteArrayInputStream(message)).use { input ->
@@ -61,7 +63,7 @@ import java.util.*
                     input.readVarLong(),
                     input.readVarLong()
                 )
-                StateManager.processSyncPacket(syncData, player)
+                ctx.state.processSyncPacket(syncData, player)
             }
         }.onFailure { e ->
             logger.warn("Failed to decode sync packet", e)
@@ -71,14 +73,14 @@ import java.util.*
     /** Replies to a client `req_sync` packet with the current authoritative sync state. */
     private fun handleRequestSync(player: Player, message: ByteArray) {
         readUUIDPacket(message)?.let { displayId ->
-            StateManager.sendSyncPacket(displayId, player)
+            ctx.state.sendSyncPacket(displayId, player)
         }
     }
 
     /** Handles a client-requested deletion, enforcing owner-or-permission check. */
     private fun handleDelete(player: Player, message: ByteArray) {
         readUUIDPacket(message)?.let { displayId ->
-            val displayData = DisplayManager.getDisplayData(displayId)
+            val displayData = ctx.display.getDisplayData(displayId)
                 ?: return@let MessageUtil.sendMessage(player, "noDisplay")
 
             if (displayData.ownerId != player.uniqueId &&
@@ -88,7 +90,7 @@ import java.util.*
                 return@let
             }
 
-            DisplayManager.delete(displayId)
+            ctx.display.delete(displayId)
             MessageUtil.sendMessage(player, "displayDeleted")
         }
     }
@@ -96,7 +98,7 @@ import java.util.*
     /** Forwards a client report request to [DisplayManager.report]. */
     private fun handleReport(player: Player, message: ByteArray) {
         readUUIDPacket(message)?.let { displayId ->
-            DisplayManager.report(displayId, player)
+            ctx.display.report(displayId, player)
         }
     }
 
@@ -118,7 +120,7 @@ import java.util.*
         runCatching {
             DataInputStream(ByteArrayInputStream(message)).use { input ->
                 val enabled = input.readBoolean()
-                PlayerManager.setDisplaysEnabled(player, enabled)
+                ctx.players.setDisplaysEnabled(player, enabled)
             }
         }.onFailure { e ->
             logger.warn("Failed to decode display enabled packet", e)
@@ -127,40 +129,22 @@ import java.util.*
 
     /** Sends premium / admin / report flags, the in-world display batch, and stores [player]'s version. */
     private fun initializePlayer(player: Player, versionString: String) {
-        // Check for premium permission and send status
-        PacketUtil.sendPremium(
-            player,
-            player.hasPermission(Main.config.permissions.premium)
-        )
+        PacketUtil.sendPremium(player, player.hasPermission(Main.config.permissions.premium))
+        PacketUtil.sendIsAdmin(player, player.hasPermission(Main.config.permissions.delete))
+        PacketUtil.sendReportEnabled(player, Main.config.settings.webhookUrl.isNotEmpty())
 
-        // Send admin status
-        PacketUtil.sendIsAdmin(
-            player,
-            player.hasPermission(Main.config.permissions.delete)
-        )
-
-        // Send display enabled status
-        PacketUtil.sendReportEnabled(
-            player,
-            Main.config.settings.webhookUrl.isNotEmpty()
-        )
-
-        // Send all displays in the player's world
         sendAllDisplays(player)
 
-        // Store version
         val version = parseVersionOrNull(versionString)
-        PlayerManager.setVersion(player, version)
+        ctx.players.setVersion(player, version)
     }
 
     /** Compares [player]'s reported version against the cached mod / plugin versions and notifies once. */
     private fun checkForUpdates(player: Player, versionString: String) {
         val userVersion = parseVersionOrNull(versionString) ?: return
 
-        // Check for mod update
         checkModUpdate(player, userVersion)
 
-        // Check for plugin updates
         if (Main.config.settings.updatesEnabled &&
             player.hasPermission(Main.config.permissions.updates)
         ) {
@@ -172,9 +156,9 @@ import java.util.*
     private fun checkModUpdate(player: Player, userVersion: Semver) {
         val latestVersion = Main.modVersion ?: return
 
-        if (userVersion < latestVersion && !PlayerManager.hasBeenNotifiedAboutModUpdate(player)) {
+        if (userVersion < latestVersion && !ctx.players.hasBeenNotifiedAboutModUpdate(player)) {
             sendModUpdateMessage(player, latestVersion)
-            PlayerManager.setModUpdateNotified(player, true)
+            ctx.players.setModUpdateNotified(player, true)
         }
     }
 
@@ -183,7 +167,7 @@ import java.util.*
     private fun checkPluginUpdate(player: Player) {
         val latestPluginVersion = Main.pluginLatestVersion ?: return
 
-        if (PlayerManager.hasBeenNotifiedAboutPluginUpdate(player)) return
+        if (ctx.players.hasBeenNotifiedAboutPluginUpdate(player)) return
 
         val currentVersionString = plugin.description.version
         if (currentVersionString.contains("-SNAPSHOT", ignoreCase = true) ||
@@ -196,7 +180,7 @@ import java.util.*
 
         if (currentVersion < latestVersion) {
             sendPluginUpdateMessage(player, latestPluginVersion)
-            PlayerManager.setPluginUpdateNotified(player, true)
+            ctx.players.setPluginUpdateNotified(player, true)
         }
     }
 
@@ -228,7 +212,7 @@ import java.util.*
 
     /** Streams every display in [player]'s world to them in small staggered batches. */
     private fun sendAllDisplays(player: Player) {
-        val displays = DisplayManager.getDisplays()
+        val displays = ctx.display.getDisplays()
             .filterIsInstance<com.dreamdisplays.server.datatypes.PaperDisplayData>()
             .filter { it.pos1.world == player.world }
         if (displays.isEmpty()) return
@@ -274,7 +258,8 @@ import java.util.*
                 val url = input.readString()
                 val lang = input.readString()
 
-                val displayData = DisplayManager.getDisplayData(displayId) as? com.dreamdisplays.server.datatypes.PaperDisplayData
+                val displayData = ctx.display.getDisplayData(displayId)
+                    as? com.dreamdisplays.server.datatypes.PaperDisplayData
                     ?: return@runCatching
 
                 if (displayData.isLocked &&
@@ -286,9 +271,9 @@ import java.util.*
                 displayData.url = url
                 displayData.lang = lang
 
-                val receivers = DisplayManager.getReceivers(displayData)
-                DisplayManager.sendUpdate(displayData, receivers)
-                if (wasSync) StateManager.resetAndBroadcast(displayData.id, receivers)
+                val receivers = ctx.display.getReceivers(displayData)
+                ctx.display.sendUpdate(displayData, receivers)
+                if (wasSync) ctx.state.resetAndBroadcast(displayData.id, receivers)
             }
         }.onFailure { e ->
             logger.warn("Failed to decode set_video packet", e)
@@ -302,7 +287,8 @@ import java.util.*
                 val displayId = input.readUUID()
                 val locked = input.readBoolean()
 
-                val displayData = DisplayManager.getDisplayData(displayId) as? com.dreamdisplays.server.datatypes.PaperDisplayData
+                val displayData = ctx.display.getDisplayData(displayId)
+                    as? com.dreamdisplays.server.datatypes.PaperDisplayData
                     ?: return@runCatching
 
                 if (displayData.ownerId != player.uniqueId &&
@@ -311,8 +297,8 @@ import java.util.*
 
                 displayData.isLocked = locked
 
-                val receivers = DisplayManager.getReceivers(displayData)
-                DisplayManager.sendUpdate(displayData, receivers)
+                val receivers = ctx.display.getReceivers(displayData)
+                ctx.display.sendUpdate(displayData, receivers)
             }
         }.onFailure { e ->
             logger.warn("Failed to decode set_locked packet", e)
@@ -378,12 +364,13 @@ import java.util.*
         ServerPlayNetworking.registerGlobalReceiver(Packets.Version.PACKET_ID) { payload, context ->
             val player = context.player()
             val server = context.server()
-            val version = payload.version
-            logger.info("${player.name.string} joined with Dream Displays $version.")
+            val versionString = payload.version
+            logger.info("${player.name.string} joined with Dream Displays $versionString.")
 
             runCatching {
-                val version = parseVersionOrNull(version)
-                PlayerManager.setVersion(player, version)
+                val ctx = Server.context
+                val version = parseVersionOrNull(versionString)
+                ctx.players.setVersion(player, version)
 
                 val config = Server.config
                 FabricPacketUtil.sendPremium(player, isOpLevel2(player))
@@ -391,8 +378,8 @@ import java.util.*
                 FabricPacketUtil.sendReportEnabled(player, config.settings.webhookUrl.isNotEmpty())
 
                 val playerWorldKey = player.level().dimension().identifier().toString()
-                val displays = DisplayManager.getDisplays()
-                    .filterIsInstance<com.dreamdisplays.server.datatypes.FabricDisplayData>()
+                val displays = ctx.display.getDisplays()
+                    .filterIsInstance<FabricDisplayData>()
                     .filter { it.worldKey == playerWorldKey }
 
                 val batchSize = 5
@@ -411,15 +398,15 @@ import java.util.*
 
                 val modLatest = Server.modLatestVersion
                 if (modLatest != null && version != null && version < modLatest &&
-                    !PlayerManager.hasBeenNotifiedAboutModUpdate(player)
+                    !ctx.players.hasBeenNotifiedAboutModUpdate(player)
                 ) {
                     val msg = config.getMessageForPlayer(player, "newVersion")
                     MessageUtil.sendColoredMessage(player, msg?.let { String.format(it.toString(), modLatest.toString()) })
-                    PlayerManager.setModUpdateNotified(player, true)
+                    ctx.players.setModUpdateNotified(player, true)
                 }
 
                 if (config.settings.updatesEnabled &&
-                    !PlayerManager.hasBeenNotifiedAboutPluginUpdate(player)
+                    !ctx.players.hasBeenNotifiedAboutPluginUpdate(player)
                 ) {
                     val latestPlugin = Server.pluginLatestVersion
                     val currentVersion = Server.serverVersion
@@ -432,7 +419,7 @@ import java.util.*
                             val msg = config.getMessageForPlayer(player, "newPluginVersion") as? String
                             if (msg != null) {
                                 MessageUtil.sendColoredMessage(player, String.format(msg, latestPlugin))
-                                PlayerManager.setPluginUpdateNotified(player, true)
+                                ctx.players.setPluginUpdateNotified(player, true)
                             }
                         }
                     }
@@ -453,7 +440,7 @@ import java.util.*
                 limitTime = payload.limitTime
             )
             runCatching {
-                StateManager.processSyncPacket(syncData, player, server)
+                Server.context.state.processSyncPacket(syncData, player, server)
             }.onFailure { e ->
                 logger.warn("Failed to handle sync packet", e)
             }
@@ -461,7 +448,7 @@ import java.util.*
 
         ServerPlayNetworking.registerGlobalReceiver(Packets.RequestSync.PACKET_ID) { payload, context ->
             runCatching {
-                StateManager.sendSyncPacket(payload.uuid, context.player())
+                Server.context.state.sendSyncPacket(payload.uuid, context.player())
             }.onFailure { e ->
                 logger.warn("Failed to handle request_sync packet", e)
             }
@@ -470,18 +457,18 @@ import java.util.*
         ServerPlayNetworking.registerGlobalReceiver(Packets.Delete.PACKET_ID) { payload, context ->
             val player = context.player()
             runCatching {
+                val ctx = Server.context
                 val displayId = payload.uuid
-                val displayData = DisplayManager.getDisplayData(displayId) as? FabricDisplayData
+                val displayData = ctx.display.getDisplayData(displayId) as? FabricDisplayData
                     ?: return@registerGlobalReceiver MessageUtil.sendMessage(player, "noDisplay")
 
-                val config = Server.config
                 if (displayData.ownerId != player.uuid && !isOpLevel2(player)) {
                     MessageUtil.sendMessage(player, "displayCommandMissingPermission")
                     return@registerGlobalReceiver
                 }
 
-                val receivers = DisplayManager.getReceivers(displayData, context.server())
-                DisplayManager.delete(displayId)
+                val receivers = ctx.display.getReceivers(displayData, context.server())
+                ctx.display.delete(displayId)
                 FabricPacketUtil.sendDelete(receivers, displayId)
                 MessageUtil.sendMessage(player, "displayDeleted")
             }.onFailure { e ->
@@ -491,7 +478,7 @@ import java.util.*
 
         ServerPlayNetworking.registerGlobalReceiver(Packets.Report.PACKET_ID) { payload, context ->
             runCatching {
-                DisplayManager.report(payload.uuid, context.player(), context.server())
+                Server.context.display.report(payload.uuid, context.player(), context.server())
             }.onFailure { e ->
                 logger.warn("Failed to handle report packet", e)
             }
@@ -499,7 +486,7 @@ import java.util.*
 
         ServerPlayNetworking.registerGlobalReceiver(Packets.DisplayEnabled.PACKET_ID) { payload, context ->
             runCatching {
-                PlayerManager.setDisplaysEnabled(context.player(), payload.enabled)
+                Server.context.players.setDisplaysEnabled(context.player(), payload.enabled)
             }.onFailure { e ->
                 logger.warn("Failed to handle display_enabled packet", e)
             }
@@ -508,8 +495,9 @@ import java.util.*
         ServerPlayNetworking.registerGlobalReceiver(Packets.SetVideo.PACKET_ID) { payload, context ->
             val player = context.player()
             runCatching {
+                val ctx = Server.context
                 val displayId = payload.uuid
-                val displayData = DisplayManager.getDisplayData(displayId) as? FabricDisplayData
+                val displayData = ctx.display.getDisplayData(displayId) as? FabricDisplayData
                     ?: return@registerGlobalReceiver
 
                 if (displayData.isLocked && displayData.ownerId != player.uuid && !isOpLevel2(player)) return@registerGlobalReceiver
@@ -518,9 +506,9 @@ import java.util.*
                 displayData.url = payload.url
                 displayData.lang = payload.lang
 
-                val receivers = DisplayManager.getReceivers(displayData, context.server())
+                val receivers = ctx.display.getReceivers(displayData, context.server())
                 FabricPacketUtil.sendDisplayInfo(receivers, displayData)
-                if (wasSync) StateManager.resetAndBroadcast(displayId, receivers)
+                if (wasSync) ctx.state.resetAndBroadcast(displayId, receivers)
             }.onFailure { e ->
                 logger.warn("Failed to handle set_video packet", e)
             }
@@ -529,7 +517,8 @@ import java.util.*
         ServerPlayNetworking.registerGlobalReceiver(Packets.SetLocked.PACKET_ID) { payload, context ->
             val player = context.player()
             runCatching {
-                val displayData = DisplayManager.getDisplayData(payload.uuid) as? com.dreamdisplays.server.datatypes.FabricDisplayData
+                val ctx = Server.context
+                val displayData = ctx.display.getDisplayData(payload.uuid) as? FabricDisplayData
                     ?: return@registerGlobalReceiver MessageUtil.sendMessage(player, "noDisplay")
 
                 if (displayData.ownerId != player.uuid && !isOpLevel2(player)) {
@@ -538,9 +527,9 @@ import java.util.*
                 }
 
                 displayData.isLocked = payload.locked
-                Server.storage?.saveDisplay(displayData)
+                ctx.storage.saveDisplay(displayData)
 
-                val receivers = DisplayManager.getReceivers(displayData, context.server())
+                val receivers = ctx.display.getReceivers(displayData, context.server())
                 FabricPacketUtil.sendDisplayInfo(receivers, displayData)
             }.onFailure { e ->
                 logger.warn("Failed to handle set_locked packet", e)

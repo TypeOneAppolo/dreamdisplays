@@ -3,6 +3,7 @@ package com.dreamdisplays.server.registrar
 import io.github.arsmotorin.ofrat.PaperOnly
 
 import com.dreamdisplays.server.Main
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.net.PacketReceiver
 
 /**
@@ -31,9 +32,9 @@ import com.dreamdisplays.server.utils.net.PacketReceiver
     )
 
     /** Registers all incoming and outgoing plugin messaging channels for this plugin. */
-    fun registerChannels(plugin: Main) {
+    fun registerChannels(plugin: Main, ctx: ServerContext) {
         val messenger = plugin.server.messenger
-        val receiver = PacketReceiver(plugin)
+        val receiver = PacketReceiver(plugin, ctx)
 
         incomingChannels.forEach { messenger.registerIncomingPluginChannel(plugin, it, receiver) }
         outgoingChannels.forEach { messenger.registerOutgoingPluginChannel(plugin, it) }

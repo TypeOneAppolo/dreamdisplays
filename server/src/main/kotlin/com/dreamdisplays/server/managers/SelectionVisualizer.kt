@@ -5,7 +5,6 @@ import io.github.arsmotorin.ofrat.PaperOnly
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Main.Companion.config
 import com.dreamdisplays.server.datatypes.PaperSelectionData
-import com.dreamdisplays.server.managers.SelectionManager.selectionPoints
 import com.dreamdisplays.server.utils.OutlinerUtil.showOutline
 import com.dreamdisplays.server.utils.PlatformUtil.isFolia
 import org.bukkit.Bukkit
@@ -19,12 +18,12 @@ import org.bukkit.Bukkit
      * Starts a repeating task that draws particle outlines around every ready selection.
      * No-ops if particles are disabled in config or the server is `Folia` (unsupported there).
      */
-    fun startParticleTask(plugin: Main) {
+    fun startParticleTask(plugin: Main, selectionManager: SelectionManager) {
         if (!config.settings.particlesEnabled) return
         if (isFolia) return
 
         plugin.server.scheduler.runTaskTimer(plugin, Runnable {
-            selectionPoints.forEach { (playerId, sel) ->
+            selectionManager.selectionPoints.forEach { (playerId, sel) ->
                 if (sel !is PaperSelectionData || !sel.isReady) return@forEach
                 val player = Bukkit.getPlayer(playerId) ?: return@forEach
                 val p1 = sel.pos1 ?: return@forEach

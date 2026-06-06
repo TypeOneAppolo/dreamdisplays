@@ -8,8 +8,6 @@ import com.dreamdisplays.server.datatypes.FabricDisplayData
 import com.dreamdisplays.server.datatypes.PaperDisplayData
 import com.dreamdisplays.server.datatypes.StateData
 import com.dreamdisplays.server.datatypes.SyncData
-import com.dreamdisplays.server.managers.DisplayManager.getDisplayData
-import com.dreamdisplays.server.managers.DisplayManager.getReceivers
 import com.dreamdisplays.server.utils.net.FabricPacketUtil
 import com.dreamdisplays.server.utils.net.PacketUtil
 import net.minecraft.server.MinecraftServer
@@ -24,11 +22,14 @@ import java.util.concurrent.ConcurrentHashMap
  * rate-limits rebroadcasts, and periodically pushes the authoritative position to keep
  * all viewers in lockstep.
  */
-@NullMarked object StateManager {
+@NullMarked class StateManager(private val display: DisplayManager) {
     private val playStates: MutableMap<UUID, StateData> = ConcurrentHashMap()
     private val lastSyncBroadcast: MutableMap<UUID, Long> = ConcurrentHashMap()
-    private const val SYNC_MIN_INTERVAL_MS = 250L
-    private const val PERIODIC_BROADCAST_INTERVAL_MS = 2000L
+
+    private companion object {
+        const val SYNC_MIN_INTERVAL_MS = 250L
+        const val PERIODIC_BROADCAST_INTERVAL_MS = 2000L
+    }
 
     /**
      * Validates a sync [packet] sent by [senderId], updates the per-display state, and applies
@@ -37,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
      */
     private fun applySyncPacket(packet: SyncData, senderId: UUID): Boolean {
         val displayId = packet.id ?: return false
-        val data = getDisplayData(displayId)
+        val data = display.getDisplayData(displayId)
         if (data != null) data.isSync = packet.isSync
 
         if (!packet.isSync) {
@@ -57,7 +58,7 @@ import java.util.concurrent.ConcurrentHashMap
             || packet.currentTime > 24L * 60 * 60 * 1_000_000_000L
         ) return false
 
-        val state = playStates.computeIfAbsent(displayId) { id -> StateData(id) }
+        val state = playStates.computeIfAbsent(displayId) { id -> StateData(id, display) }
         state.update(packet)
         data.duration = packet.limitTime
 
@@ -72,10 +73,10 @@ import java.util.concurrent.ConcurrentHashMap
      * Handles a sync packet from [player]: validates it, updates the per-display state,
      * and rebroadcasts to other receivers (rate-limited to avoid packet floods).
      */
-    @PaperOnly @JvmStatic fun processSyncPacket(packet: SyncData, player: Player) {
+    @PaperOnly fun processSyncPacket(packet: SyncData, player: Player) {
         if (!applySyncPacket(packet, player.uniqueId)) return
-        val data = getDisplayData(packet.id) ?: return
-        val receivers = getReceivers(data as PaperDisplayData)
+        val data = display.getDisplayData(packet.id) ?: return
+        val receivers = display.getReceivers(data as PaperDisplayData)
         PacketUtil.sendSync(
             receivers.filter { it.uniqueId != player.uniqueId }.toMutableList(),
             packet.copy(id = packet.id)
@@ -88,14 +89,14 @@ import java.util.concurrent.ConcurrentHashMap
      */
     @FabricOnly fun processSyncPacket(packet: SyncData, player: ServerPlayer, server: MinecraftServer) {
         if (!applySyncPacket(packet, player.uuid)) return
-        val data = getDisplayData(packet.id) ?: return
-        val receivers = getReceivers(data as FabricDisplayData, server)
+        val data = display.getDisplayData(packet.id) ?: return
+        val receivers = display.getReceivers(data as FabricDisplayData, server)
             .filter { it.uuid != player.uuid }
         FabricPacketUtil.sendSync(receivers, packet.copy(id = packet.id))
     }
 
     /** Sends the current sync packet for display [id] to a single [player], if state exists. */
-    @PaperOnly @JvmStatic fun sendSyncPacket(id: UUID?, player: Player?) {
+    @PaperOnly fun sendSyncPacket(id: UUID?, player: Player?) {
         val displayId = id ?: return
         val state = playStates[displayId] ?: return
 
@@ -107,8 +108,8 @@ import java.util.concurrent.ConcurrentHashMap
     @FabricOnly fun sendSyncPacket(id: UUID?, player: ServerPlayer) {
         val displayId = id ?: return
         val state = playStates[displayId] ?: return
-        val display = getDisplayData(displayId) as? FabricDisplayData
-        val packet = state.createPacket(display)
+        val fabricDisplay = display.getDisplayData(displayId) as? FabricDisplayData
+        val packet = state.createPacket(fabricDisplay)
         FabricPacketUtil.sendSync(listOf(player), packet)
     }
 
@@ -117,16 +118,16 @@ import java.util.concurrent.ConcurrentHashMap
      * or null if the display no longer exists.
      */
     private fun resetState(displayId: UUID): StateData? {
-        val display = getDisplayData(displayId) ?: return null
-        val state = playStates.computeIfAbsent(displayId) { id -> StateData(id) }
+        val data = display.getDisplayData(displayId) ?: return null
+        val state = playStates.computeIfAbsent(displayId) { id -> StateData(id, display) }
         state.update(SyncData(displayId, true, false, 0L, 0L))
-        display.duration = 0L
+        data.duration = 0L
         lastSyncBroadcast[displayId] = System.currentTimeMillis()
         return state
     }
 
     /** Resets the server-side clock for [displayId] to 0 (called when owner switches video). */
-    @PaperOnly @JvmStatic fun resetAndBroadcast(displayId: UUID, receivers: List<Player>) {
+    @PaperOnly fun resetAndBroadcast(displayId: UUID, receivers: List<Player>) {
         val state = resetState(displayId) ?: return
         PacketUtil.sendSync(receivers.toMutableList(), state.createPacket())
     }
@@ -134,13 +135,13 @@ import java.util.concurrent.ConcurrentHashMap
     /** Resets the server-side clock for [displayId] to 0 (called when owner switches video). */
     @FabricOnly fun resetAndBroadcast(displayId: UUID, receivers: List<ServerPlayer>) {
         val state = resetState(displayId) ?: return
-        val display = getDisplayData(displayId) as? FabricDisplayData
-        FabricPacketUtil.sendSync(receivers, state.createPacket(display))
+        val fabricDisplay = display.getDisplayData(displayId) as? FabricDisplayData
+        FabricPacketUtil.sendSync(receivers, state.createPacket(fabricDisplay))
     }
 
     /**
      * Iterates every active sync display whose periodic broadcast interval has elapsed, marks it
-     * as just-broadcast, and invokes [action] with the display's state and data. Centralizes the
+     * as just-broadcast, and invokes [action] with the display's state and data. Centralises the
      * rate-limit bookkeeping shared by the platform-specific tick handlers.
      */
     private inline fun forEachBroadcastDue(action: (StateData, DisplayData) -> Unit) {
@@ -149,10 +150,10 @@ import java.util.concurrent.ConcurrentHashMap
         for ((displayId, state) in playStates) {
             val last = lastSyncBroadcast[displayId] ?: 0L
             if (now - last < PERIODIC_BROADCAST_INTERVAL_MS) continue
-            val display = getDisplayData(displayId) ?: continue
-            if (!display.isSync) continue
+            val data = display.getDisplayData(displayId) ?: continue
+            if (!data.isSync) continue
             lastSyncBroadcast[displayId] = now
-            action(state, display)
+            action(state, data)
         }
     }
 
@@ -160,8 +161,8 @@ import java.util.concurrent.ConcurrentHashMap
      * Periodically broadcasts the current sync packet for every active sync display to keep
      * clients in lockstep. Without this, clients drift after the initial sync.
      */
-    @PaperOnly @JvmStatic fun tickBroadcast() = forEachBroadcastDue { state, display ->
-        val receivers = getReceivers(display as PaperDisplayData)
+    @PaperOnly fun tickBroadcast() = forEachBroadcastDue { state, data ->
+        val receivers = display.getReceivers(data as PaperDisplayData)
         if (receivers.isNotEmpty()) PacketUtil.sendSync(receivers.toMutableList(), state.createPacket())
     }
 
@@ -169,9 +170,9 @@ import java.util.concurrent.ConcurrentHashMap
      * Periodically broadcasts the current sync packet for every active sync display to keep
      * clients in lockstep. Without this, clients drift after the initial sync.
      */
-    @FabricOnly fun tickBroadcast(server: MinecraftServer) = forEachBroadcastDue { state, display ->
-        val fabricDisplay = display as FabricDisplayData
-        val receivers = getReceivers(fabricDisplay, server)
+    @FabricOnly fun tickBroadcast(server: MinecraftServer) = forEachBroadcastDue { state, data ->
+        val fabricDisplay = data as FabricDisplayData
+        val receivers = display.getReceivers(fabricDisplay, server)
         if (receivers.isNotEmpty()) FabricPacketUtil.sendSync(receivers, state.createPacket(fabricDisplay))
     }
 }

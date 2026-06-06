@@ -2,7 +2,7 @@ package com.dreamdisplays.server.listeners
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
-import com.dreamdisplays.server.managers.SelectionManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.managers.SelectionVisualizer
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
@@ -30,9 +30,9 @@ import org.bukkit.inventory.EquipmentSlot
  * Left-clicking sets the first point, right-clicking sets the second point.
  * Sneaking and right-clicking resets the selection.
  */
-@PaperOnly class SelectionListener(plugin: Main) : Listener {
+@PaperOnly class SelectionListener(plugin: Main, private val ctx: ServerContext) : Listener {
     init {
-        SelectionVisualizer.startParticleTask(plugin)
+        SelectionVisualizer.startParticleTask(plugin, ctx.selection)
     }
 
     /** Handles material interactions: left-click sets pos1, right-click sets pos2, shift-right resets. */
@@ -43,8 +43,8 @@ import org.bukkit.inventory.EquipmentSlot
         val heldItem = player.inventory.itemInMainHand.type
 
         if (player.isSneaking && event.action.isRightClick) {
-            if (SelectionManager.selectionPoints.containsKey(player.uniqueId)) {
-                SelectionManager.resetSelection(player)
+            if (ctx.selection.selectionPoints.containsKey(player.uniqueId)) {
+                ctx.selection.resetSelection(player)
                 MessageUtil.sendMessage(player, "selectionClear")
             }
             return
@@ -54,8 +54,8 @@ import org.bukkit.inventory.EquipmentSlot
         event.isCancelled = true
 
         when (event.action) {
-            LEFT_CLICK_BLOCK -> SelectionManager.setFirstPoint(player, block.location, event.blockFace)
-            RIGHT_CLICK_BLOCK -> SelectionManager.setSecondPoint(player, block.location)
+            LEFT_CLICK_BLOCK -> ctx.selection.setFirstPoint(player, block.location, event.blockFace)
+            RIGHT_CLICK_BLOCK -> ctx.selection.setSecondPoint(player, block.location)
             else -> {}
         }
     }
@@ -87,7 +87,7 @@ import org.bukkit.inventory.EquipmentSlot
 
             val worldKey = RegionUtil.getLevelKey(world)
             val face = horizontalFaceFromDirection(direction)
-            SelectionManager.setFirstPoint(player, pos, worldKey, face)
+            Server.context.selection.setFirstPoint(player, pos, worldKey, face)
 
             InteractionResult.SUCCESS
         }
@@ -107,8 +107,8 @@ import org.bukkit.inventory.EquipmentSlot
             val worldKey = RegionUtil.getLevelKey(world)
 
             if (player.isShiftKeyDown) {
-                if (SelectionManager.selectionPoints.containsKey(player.uuid)) {
-                    SelectionManager.resetSelection(player)
+                if (Server.context.selection.selectionPoints.containsKey(player.uuid)) {
+                    Server.context.selection.resetSelection(player)
                     MessageUtil.sendMessage(player, "selectionClear")
                 }
                 return@register InteractionResult.SUCCESS
@@ -119,7 +119,7 @@ import org.bukkit.inventory.EquipmentSlot
             val blockKey = BuiltInRegistries.BLOCK.getKey(blockState.block).toString()
             if (blockKey != baseMaterialKey) return@register InteractionResult.PASS
 
-            SelectionManager.setSecondPoint(player, pos, worldKey)
+            Server.context.selection.setSecondPoint(player, pos, worldKey)
             InteractionResult.SUCCESS
         }
     }

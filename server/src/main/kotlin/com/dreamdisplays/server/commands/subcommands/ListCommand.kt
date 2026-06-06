@@ -2,9 +2,9 @@ package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.datatypes.FabricDisplayData
 import com.dreamdisplays.server.datatypes.PaperDisplayData
-import com.dreamdisplays.server.managers.DisplayManager
 import com.dreamdisplays.server.utils.MessageUtil
 import com.mojang.brigadier.context.CommandContext
 import io.github.arsmotorin.ofrat.FabricOnly
@@ -27,7 +27,7 @@ import kotlin.math.max
  * displays with teleport and URL buttons for in-game players.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class ListCommand : SubCommand {
+@PaperOnly class ListCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     private companion object {
         const val PAGE_SIZE = 10
         const val FILTER_MINE = "mine"
@@ -68,13 +68,7 @@ import kotlin.math.max
         MessageUtil.sendMessage(sender, "displayListHeader")
         MessageUtil.sendColoredMessage(
             sender,
-            msgf(
-                sender,
-                "displayListPageLine",
-                page.toString(),
-                totalPages.toString(),
-                query.displays.size.toString()
-            )
+            msgf(sender, "displayListPageLine", page.toString(), totalPages.toString(), query.displays.size.toString())
         )
 
         pageDisplays.forEachIndexed { localIndex, d ->
@@ -84,23 +78,13 @@ import kotlin.math.max
             val idShort = d.id.toString().substring(0, 8)
             val url = d.url.ifBlank { msg(sender, "displayListUnavailableUrl") }
             val baseLine = msgf(
-                sender,
-                "displayListEntry",
-                index.toString(),
-                owner,
-                d.pos1.blockX.toString(),
-                d.pos1.blockY.toString(),
-                d.pos1.blockZ.toString(),
-                url
+                sender, "displayListEntry",
+                index.toString(), owner,
+                d.pos1.blockX.toString(), d.pos1.blockY.toString(), d.pos1.blockZ.toString(), url
             )
             val details = msgf(
-                sender,
-                "displayListDetails",
-                worldName,
-                d.width.toString(),
-                d.height.toString(),
-                d.isSync.toString(),
-                idShort
+                sender, "displayListDetails",
+                worldName, d.width.toString(), d.height.toString(), d.isSync.toString(), idShort
             )
             val fullLine = baseLine + details
 
@@ -113,16 +97,10 @@ import kotlin.math.max
                 .append(
                     text(msg(sender, "displayListTpButton"))
                         .color(NamedTextColor.GREEN)
-                        .clickEvent(
-                            ClickEvent.runCommand(
-                                "/tp ${d.pos1.blockX} ${d.pos1.blockY} ${d.pos1.blockZ}"
-                            )
-                        )
+                        .clickEvent(ClickEvent.runCommand("/tp ${d.pos1.blockX} ${d.pos1.blockY} ${d.pos1.blockZ}"))
                 )
 
-            val finalComponent = if (d.url.isBlank()) {
-                component
-            } else {
+            val finalComponent = if (d.url.isBlank()) component else {
                 component.append(
                     text(msg(sender, "displayListUrlButton")).color(NamedTextColor.RED)
                         .clickEvent(ClickEvent.openUrl(d.url))
@@ -140,33 +118,16 @@ import kotlin.math.max
 
         return when (args.size) {
             2 -> mutableSetOf<String>().apply {
-                add(FILTER_MINE)
-                add(FILTER_WORLD)
-                add(FILTER_OWNER)
-                add(FILTER_SYNC)
+                add(FILTER_MINE); add(FILTER_WORLD); add(FILTER_OWNER); add(FILTER_SYNC)
                 addAll(pageSuggestions(displays.size))
             }.sorted()
 
             3 -> when (args[1]?.lowercase()) {
-                FILTER_MINE -> {
-                    if (sender !is Player) {
-                        emptyList()
-                    } else {
-                        pageSuggestions(displays.count { it.ownerId == sender.uniqueId })
-                    }
-                }
-
+                FILTER_MINE -> if (sender !is Player) emptyList()
+                              else pageSuggestions(displays.count { it.ownerId == sender.uniqueId })
                 FILTER_SYNC -> pageSuggestions(displays.count { it.isSync })
-                FILTER_WORLD -> displays
-                    .mapNotNull { it.pos1.world?.name }
-                    .distinct()
-                    .sorted()
-
-                FILTER_OWNER -> displays
-                    .mapNotNull { getOwnerName(it.ownerId, ownerNameCache) }
-                    .distinct()
-                    .sorted()
-
+                FILTER_WORLD -> displays.mapNotNull { it.pos1.world?.name }.distinct().sorted()
+                FILTER_OWNER -> displays.mapNotNull { getOwnerName(it.ownerId, ownerNameCache) }.distinct().sorted()
                 else -> emptyList()
             }
 
@@ -198,117 +159,75 @@ import kotlin.math.max
 
         return when (selector) {
             FILTER_MINE -> {
-                if (sender !is Player) {
-                    MessageUtil.sendMessage(sender, "commandPlayersOnly")
-                    return null
-                }
+                if (sender !is Player) { MessageUtil.sendMessage(sender, "commandPlayersOnly"); return null }
                 if (args.size !in 2..3) return wrong(sender)
                 val page = parseOptionalPage(sender, args.getOrNull(2)) ?: return null
                 ListQuery(displays.filter { it.ownerId == sender.uniqueId }, page)
             }
-
             FILTER_SYNC -> {
                 if (args.size !in 2..3) return wrong(sender)
                 val page = parseOptionalPage(sender, args.getOrNull(2)) ?: return null
                 ListQuery(displays.filter { it.isSync }, page)
             }
-
             FILTER_WORLD -> {
                 if (args.size !in 3..4) return wrong(sender)
                 val worldName = args.getOrNull(2)?.takeIf { it.isNotBlank() } ?: return wrong(sender)
                 val page = parseOptionalPage(sender, args.getOrNull(3)) ?: return null
                 ListQuery(filterByWorld(displays, worldName), page)
             }
-
             FILTER_OWNER -> {
                 if (args.size !in 3..4) return wrong(sender)
                 val ownerName = args.getOrNull(2)?.takeIf { it.isNotBlank() } ?: return wrong(sender)
                 val page = parseOptionalPage(sender, args.getOrNull(3)) ?: return null
                 ListQuery(filterByOwner(displays, ownerName, ownerNameCache), page)
             }
-
             else -> wrong(sender)
         }
     }
 
-    /** Parses an optional page argument, defaulting to 1 when absent; sends an error when malformed. */
     private fun parseOptionalPage(sender: CommandSender, rawPage: String?): Int? {
         if (rawPage == null) return 1
         val page = rawPage.toIntOrNull()
-        if (page == null) {
-            MessageUtil.sendMessage(sender, "displayWrongCommand")
-            return null
-        }
+        if (page == null) { MessageUtil.sendMessage(sender, "displayWrongCommand"); return null }
         return page
     }
 
-    /** Returns displays whose world name matches [worldName] case-insensitively. */
-    private fun filterByWorld(displays: List<PaperDisplayData>, worldName: String): List<PaperDisplayData> {
-        return displays.filter { it.pos1.world?.name?.equals(worldName, ignoreCase = true) == true }
-    }
+    private fun filterByWorld(displays: List<PaperDisplayData>, worldName: String) =
+        displays.filter { it.pos1.world?.name?.equals(worldName, ignoreCase = true) == true }
 
-    /** Returns displays whose owner name or UUID matches [ownerName] case-insensitively. */
     private fun filterByOwner(
-        displays: List<PaperDisplayData>,
-        ownerName: String,
-        ownerNameCache: MutableMap<UUID, String?>,
-    ): List<PaperDisplayData> {
-        return displays.filter { display ->
-            getOwnerName(display.ownerId, ownerNameCache)?.equals(ownerName, ignoreCase = true) == true ||
-                    display.ownerId.toString().equals(ownerName, ignoreCase = true)
-        }
+        displays: List<PaperDisplayData>, ownerName: String, ownerNameCache: MutableMap<UUID, String?>,
+    ) = displays.filter { display ->
+        getOwnerName(display.ownerId, ownerNameCache)?.equals(ownerName, ignoreCase = true) == true ||
+                display.ownerId.toString().equals(ownerName, ignoreCase = true)
     }
 
-    /** Resolves the offline player name for [ownerId], caching the result for this invocation. */
-    private fun getOwnerName(ownerId: UUID, ownerNameCache: MutableMap<UUID, String?>): String? {
-        return ownerNameCache.getOrPut(ownerId) { Bukkit.getOfflinePlayer(ownerId).name }
-    }
+    private fun getOwnerName(ownerId: UUID, ownerNameCache: MutableMap<UUID, String?>): String? =
+        ownerNameCache.getOrPut(ownerId) { Bukkit.getOfflinePlayer(ownerId).name }
 
-    /** Returns all displays sorted by world, X, Y, Z, and UUID for deterministic page order. */
-    private fun sortedDisplays(): List<PaperDisplayData> {
-        return DisplayManager.getDisplays()
+    private fun sortedDisplays(): List<PaperDisplayData> =
+        ctxProvider().display.getDisplays()
             .filterIsInstance<PaperDisplayData>()
-            .sortedWith(
-                compareBy(
-                    { it.pos1.world?.name ?: "" },
-                    { it.pos1.blockX },
-                    { it.pos1.blockY },
-                    { it.pos1.blockZ },
-                    { it.id.toString() }
-                )
-            )
-    }
+            .sortedWith(compareBy({ it.pos1.world?.name ?: "" }, { it.pos1.blockX }, { it.pos1.blockY }, { it.pos1.blockZ }, { it.id.toString() }))
 
-    /** Returns the ceiling page count for [size] items at [PAGE_SIZE] per page (at least 1). */
     private fun pageCount(size: Int): Int = max(1, (size + PAGE_SIZE - 1) / PAGE_SIZE)
-
-    /** Returns page numbers `1..pageCount(size)` as strings for tab-completion. */
     private fun pageSuggestions(size: Int): List<String> = (1..pageCount(size)).map { it.toString() }
-
-    /** Sends the generic "wrong command" message and returns null so callers can short-circuit. */
-    private fun wrong(sender: CommandSender): ListQuery? {
-        MessageUtil.sendMessage(sender, "displayWrongCommand")
-        return null
-    }
+    private fun wrong(sender: CommandSender): ListQuery? { MessageUtil.sendMessage(sender, "displayWrongCommand"); return null }
 
     /** Replaces `{0}`, `{1}`, ... placeholders in [template] with the matching value from [values]. */
     private fun applyPlaceholders(template: String, vararg values: String): String {
         var result = template
-        values.forEachIndexed { index, value ->
-            result = result.replace("{$index}", value)
-        }
+        values.forEachIndexed { index, value -> result = result.replace("{$index}", value) }
         return result
     }
 
     /** Returns the localized string for [key] in [sender]'s language, or [key] when missing. */
-    private fun msg(sender: CommandSender, key: String): String {
-        return Main.config.getMessageForPlayer(sender as? Player, key) as? String ?: key
-    }
+    private fun msg(sender: CommandSender, key: String): String =
+        Main.config.getMessageForPlayer(sender as? Player, key) as? String ?: key
 
     /** Returns the localized string for [key] after substituting positional [values]. */
-    private fun msgf(sender: CommandSender, key: String, vararg values: String): String {
-        return applyPlaceholders(msg(sender, key), *values)
-    }
+    private fun msgf(sender: CommandSender, key: String, vararg values: String): String =
+        applyPlaceholders(msg(sender, key), *values)
 }
 
 /**
@@ -332,8 +251,9 @@ import kotlin.math.max
         val player = ctx.source.entity as? ServerPlayer
         val config = Server.config
         val server = ctx.source.server
+        val serverCtx = Server.context
 
-        val displays = sortedDisplays()
+        val displays = sortedDisplays(serverCtx)
         if (displays.isEmpty()) {
             sendMsg(ctx, player, "noDisplaysFound")
             return 1
@@ -349,36 +269,24 @@ import kotlin.math.max
         val filtered: List<FabricDisplayData> = when (filter?.lowercase()) {
             null -> displays
             FILTER_MINE -> if (player != null) displays.filter { it.ownerId == player.uuid } else displays
-            FILTER_WORLD -> value?.let { wn -> displays.filter { it.worldKey.endsWith(wn, ignoreCase = true) } }
-                ?: displays
-
+            FILTER_WORLD -> value?.let { wn -> displays.filter { it.worldKey.endsWith(wn, ignoreCase = true) } } ?: displays
             FILTER_OWNER -> value?.let { on ->
                 displays.filter {
-                    getOwnerName(it.ownerId)?.equals(
-                        on,
-                        ignoreCase = true
-                    ) == true || it.ownerId.toString().equals(on, ignoreCase = true)
+                    getOwnerName(it.ownerId)?.equals(on, ignoreCase = true) == true ||
+                            it.ownerId.toString().equals(on, ignoreCase = true)
                 }
             } ?: displays
-
             FILTER_SYNC -> displays.filter { it.isSync }
             else -> {
                 val pageNum = filter.toIntOrNull()
-                if (pageNum != null) {
-                    sendPage(ctx, player, displays, ownerNameCache, pageNum, config)
-                    return 1
-                }
+                if (pageNum != null) { sendPage(ctx, player, displays, ownerNameCache, pageNum, config); return 1 }
                 displays
             }
         }
 
-        if (filtered.isEmpty()) {
-            sendMsg(ctx, player, "noDisplaysFound")
-            return 1
-        }
+        if (filtered.isEmpty()) { sendMsg(ctx, player, "noDisplaysFound"); return 1 }
 
-        val page = (pageStr?.toIntOrNull() ?: 1)
-        sendPage(ctx, player, filtered, ownerNameCache, page, config)
+        sendPage(ctx, player, filtered, ownerNameCache, pageStr?.toIntOrNull() ?: 1, config)
         return 1
     }
 
@@ -393,9 +301,7 @@ import kotlin.math.max
     ) {
         val server = ctx.source.server
         fun getOwnerName(ownerId: UUID): String? =
-            ownerNameCache.getOrPut(ownerId) {
-                server.playerList.players.find { it.uuid == ownerId }?.name?.string
-            }
+            ownerNameCache.getOrPut(ownerId) { server.playerList.players.find { it.uuid == ownerId }?.name?.string }
 
         fun msg(key: String): String = config.getMessageForPlayer(player, key) as? String ?: key
         fun msgf(key: String, vararg args: String): String {
@@ -411,11 +317,7 @@ import kotlin.math.max
         val pageDisplays = displays.subList(startIndex, endExclusive)
 
         sendMsg(ctx, player, "displayListHeader")
-        sendColoredMsg(
-            ctx,
-            player,
-            msgf("displayListPageLine", p.toString(), totalPages.toString(), displays.size.toString())
-        )
+        sendColoredMsg(ctx, player, msgf("displayListPageLine", p.toString(), totalPages.toString(), displays.size.toString()))
 
         pageDisplays.forEachIndexed { localIndex, d ->
             val index = startIndex + localIndex + 1
@@ -423,56 +325,27 @@ import kotlin.math.max
             val worldName = d.worldKey.substringAfterLast(':')
             val idShort = d.id.toString().substring(0, 8)
             val url = d.url.ifBlank { msg("displayListUnavailableUrl") }
-            val baseLine = msgf(
-                "displayListEntry",
-                index.toString(),
-                owner,
-                d.minX.toString(),
-                d.minY.toString(),
-                d.minZ.toString(),
-                url
-            )
-            val details = msgf(
-                "displayListDetails",
-                worldName,
-                d.width.toString(),
-                d.height.toString(),
-                d.isSync.toString(),
-                idShort
-            )
+            val baseLine = msgf("displayListEntry", index.toString(), owner, d.minX.toString(), d.minY.toString(), d.minZ.toString(), url)
+            val details = msgf("displayListDetails", worldName, d.width.toString(), d.height.toString(), d.isSync.toString(), idShort)
             sendColoredMsg(ctx, player, baseLine + details)
         }
     }
 
-    /** Returns all `Fabric` displays sorted by world key, X, Y, Z, and UUID for deterministic page order. */
-    private fun sortedDisplays(): List<FabricDisplayData> =
-        DisplayManager.getDisplays().filterIsInstance<FabricDisplayData>().sortedWith(
-            compareBy(
-                { it.worldKey },
-                { it.minX },
-                { it.minY },
-                { it.minZ },
-                { it.id.toString() }
-            )
+    private fun sortedDisplays(ctx: ServerContext): List<FabricDisplayData> =
+        ctx.display.getDisplays().filterIsInstance<FabricDisplayData>().sortedWith(
+            compareBy({ it.worldKey }, { it.minX }, { it.minY }, { it.minZ }, { it.id.toString() })
         )
 
     /** Sends the localized message for [key] to [player] or falls back to the command source. */
     private fun sendMsg(ctx: CommandContext<CommandSourceStack>, player: ServerPlayer?, key: String) {
-        val config = Server.config
-        val msg = config.getMessageForPlayer(player, key)
-        if (player != null) {
-            MessageUtil.sendColoredMessage(player, msg)
-        } else {
-            ctx.source.sendSystemMessage(Component.literal(msg?.toString() ?: key))
-        }
+        val msg = Server.config.getMessageForPlayer(player, key)
+        if (player != null) MessageUtil.sendColoredMessage(player, msg)
+        else ctx.source.sendSystemMessage(Component.literal(msg?.toString() ?: key))
     }
 
     /** Sends a color-formatted [msg] to [player] or falls back to the command source as plain text. */
     private fun sendColoredMsg(ctx: CommandContext<CommandSourceStack>, player: ServerPlayer?, msg: String) {
-        if (player != null) {
-            MessageUtil.sendColoredMessage(player, msg)
-        } else {
-            ctx.source.sendSystemMessage(Component.literal(msg))
-        }
+        if (player != null) MessageUtil.sendColoredMessage(player, msg)
+        else ctx.source.sendSystemMessage(Component.literal(msg))
     }
 }

@@ -2,7 +2,7 @@ package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
-import com.dreamdisplays.server.managers.DisplayManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
 import com.mojang.brigadier.context.CommandContext
@@ -23,7 +23,7 @@ import org.bukkit.entity.Player
  * of the display the player is currently looking at.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class InfoCommand : SubCommand {
+@PaperOnly class InfoCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "info"
     override val permission = Main.config.permissions.info
     override val playerOnly = true
@@ -31,9 +31,10 @@ import org.bukkit.entity.Player
     /** Prints the owner, UUID, region, size and media metadata of the targeted display. */
     override fun execute(sender: CommandSender, args: Array<String?>) {
         val player = sender as? Player ?: return
+        val ctx = ctxProvider()
 
         val block = player.getTargetBlock(null, 32)
-        val data = DisplayManager.isContains(block.location)
+        val data = ctx.display.isContains(block.location)
             ?: return MessageUtil.sendMessage(player, "noDisplay")
 
         val ownerName = Bukkit.getOfflinePlayer(data.ownerId).name ?: text(player, "displayInfoUnknownOwner")
@@ -43,15 +44,7 @@ import org.bukkit.entity.Player
         val duration = data.duration?.toString() ?: text(player, "displayInfoUnknownDuration")
 
         MessageUtil.sendColoredMessage(player, text(player, "displayInfoHeader"))
-        MessageUtil.sendColoredMessage(
-            player,
-            format(
-                player,
-                "displayInfoOwnerLine",
-                ownerName,
-                data.ownerId.toString()
-            )
-        )
+        MessageUtil.sendColoredMessage(player, format(player, "displayInfoOwnerLine", ownerName, data.ownerId.toString()))
         MessageUtil.sendColoredMessage(player, format(player, "displayInfoUuidLine", data.id.toString()))
         MessageUtil.sendColoredMessage(
             player,
@@ -80,32 +73,22 @@ import org.bukkit.entity.Player
         )
         MessageUtil.sendColoredMessage(
             player,
-            format(
-                player,
-                "displayInfoMediaLine",
-                displayLang,
-                duration,
-                displayUrl
-            )
+            format(player, "displayInfoMediaLine", displayLang, duration, displayUrl)
         )
     }
 
     /** Returns the localized message for [key] in [player]'s language, or [key] as fallback. */
-    private fun text(player: Player, key: String): String {
-        return Main.config.getMessageForPlayer(player, key) as? String ?: key
-    }
+    private fun text(player: Player, key: String): String =
+        Main.config.getMessageForPlayer(player, key) as? String ?: key
 
     /** Resolves the localized template for [key] and substitutes positional [args] into it. */
-    private fun format(player: Player, key: String, vararg args: String): String {
-        return applyPlaceholders(text(player, key), *args)
-    }
+    private fun format(player: Player, key: String, vararg args: String): String =
+        applyPlaceholders(text(player, key), *args)
 
     /** Replaces `{0}`, `{1}`, ... placeholders in [template] with the matching value from [values]. */
     private fun applyPlaceholders(template: String, vararg values: String): String {
         var result = template
-        values.forEachIndexed { index, value ->
-            result = result.replace("{$index}", value)
-        }
+        values.forEachIndexed { index, value -> result = result.replace("{$index}", value) }
         return result
     }
 }
@@ -124,7 +107,7 @@ import org.bukkit.entity.Player
         val targetPos = getTargetBlockPos(player)
             ?: return MessageUtil.sendMessage(player, "noDisplay").let { 0 }
 
-        val data = DisplayManager.isContains(worldKey, targetPos)
+        val data = Server.context.display.isContains(worldKey, targetPos)
             ?: return MessageUtil.sendMessage(player, "noDisplay").let { 0 }
 
         val config = Server.config

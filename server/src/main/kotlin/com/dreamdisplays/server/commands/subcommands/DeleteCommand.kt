@@ -1,7 +1,8 @@
 package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
-import com.dreamdisplays.server.managers.DisplayManager
+import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
 import com.dreamdisplays.server.utils.net.FabricPacketUtil
@@ -23,7 +24,7 @@ import org.bukkit.entity.Player
  * Used for admin-only deletion of displays.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class DeleteCommand : SubCommand {
+@PaperOnly class DeleteCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "delete"
     override val permission = Main.config.permissions.delete
     override val playerOnly = true
@@ -31,6 +32,7 @@ import org.bukkit.entity.Player
     /** Deletes the display the player is currently looking at (within 32 blocks). */
     override fun execute(sender: CommandSender, args: Array<String?>) {
         val player = (sender as? Player) ?: return
+        val ctx = ctxProvider()
 
         val block = player.getTargetBlock(null, 32)
         if (block.type != Main.config.settings.baseMaterial) {
@@ -38,10 +40,10 @@ import org.bukkit.entity.Player
             return
         }
 
-        val data = DisplayManager.isContains(block.location)
+        val data = ctx.display.isContains(block.location)
             ?: return MessageUtil.sendMessage(player, "noDisplay")
 
-        DisplayManager.delete(data)
+        ctx.display.delete(data)
         MessageUtil.sendMessage(player, "displayDeleted")
     }
 }
@@ -62,8 +64,9 @@ import org.bukkit.entity.Player
         }
 
         val worldKey = RegionUtil.getLevelKey(player.level())
+        val serverCtx = Server.context
 
-        val data = DisplayManager.isContains(worldKey, targetPos)
+        val data = serverCtx.display.isContains(worldKey, targetPos)
             ?: return MessageUtil.sendMessage(player, "noDisplay").let { 0 }
 
         if (data.ownerId != player.uuid && !ServerPacketHandler.isOpLevel2(player)) {
@@ -71,8 +74,8 @@ import org.bukkit.entity.Player
             return 0
         }
 
-        val receivers = DisplayManager.getReceivers(data, ctx.source.server)
-        DisplayManager.delete(data)
+        val receivers = serverCtx.display.getReceivers(data, ctx.source.server)
+        serverCtx.display.delete(data)
         FabricPacketUtil.sendDelete(receivers, data.id)
         MessageUtil.sendMessage(player, "displayDeleted")
         return 1

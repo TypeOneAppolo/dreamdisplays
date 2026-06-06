@@ -1,8 +1,8 @@
 package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
-import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.StateManager
+import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
 import com.dreamdisplays.server.utils.YouTubeUtil
@@ -26,7 +26,7 @@ import java.util.*
  * to the display the player is looking at, after validating ownership.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class VideoCommand : SubCommand {
+@PaperOnly class VideoCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "video"
     override val permission = Main.config.permissions.video
     override val playerOnly = true
@@ -52,7 +52,8 @@ import java.util.*
             return
         }
 
-        val data = DisplayManager.isContains(block.location)
+        val ctx = ctxProvider()
+        val data = ctx.display.isContains(block.location)
         if (data == null) {
             MessageUtil.sendMessage(player, "noDisplay")
             return
@@ -70,18 +71,16 @@ import java.util.*
             lang = normalizeLangCode(args.getOrNull(2).orEmpty())
         }
 
-        val receivers = DisplayManager.getReceivers(data)
-        DisplayManager.sendUpdate(data, receivers)
-        if (wasSync) StateManager.resetAndBroadcast(data.id, receivers)
+        val receivers = ctx.display.getReceivers(data)
+        ctx.display.sendUpdate(data, receivers)
+        if (wasSync) ctx.state.resetAndBroadcast(data.id, receivers)
 
         MessageUtil.sendMessage(player, "settedURL")
     }
 
     /** Suggests known two-letter language codes when completing the third argument. */
     override fun complete(sender: CommandSender, args: Array<String?>): List<String> {
-        if (args.size == 3) {
-            return languageSuggestions
-        }
+        if (args.size == 3) return languageSuggestions
         return emptyList()
     }
 
@@ -91,11 +90,7 @@ import java.util.*
             .lowercase(Locale.ROOT)
             .replace('-', '_')
             .substringBefore('_')
-
-        return when (base) {
-            "ua" -> "uk"
-            else -> base
-        }
+        return if (base == "ua") "uk" else base
     }
 
     companion object {
@@ -110,9 +105,7 @@ import java.util.*
 
             return@lazy (fromJavaLocales + fromPlugin)
                 .filter { it.matches(Regex("^[a-z]{2}$")) }
-                .map { code ->
-                    if (code == "uk") "ua" else code
-                }
+                .map { code -> if (code == "uk") "ua" else code }
                 .distinct()
                 .sorted()
                 .toList()
@@ -146,7 +139,8 @@ import java.util.*
             ?: return MessageUtil.sendMessage(player, "displayVideoWrongTargetBlock").let { 0 }
 
         val worldKey = RegionUtil.getLevelKey(player.level())
-        val data = DisplayManager.isContains(worldKey, targetPos)
+        val serverCtx = Server.context
+        val data = serverCtx.display.isContains(worldKey, targetPos)
             ?: return MessageUtil.sendMessage(player, "noDisplay").let { 0 }
 
         if (data.ownerId != player.uuid && !ServerPacketHandler.isOpLevel2(player)) {
@@ -159,9 +153,9 @@ import java.util.*
                    else "https://www.youtube.com/watch?v=$code"
         data.lang = normalizeLangCode(langRaw)
 
-        val receivers = DisplayManager.getReceivers(data, ctx.source.server)
+        val receivers = serverCtx.display.getReceivers(data, ctx.source.server)
         FabricPacketUtil.sendDisplayInfo(receivers, data)
-        if (wasSync) StateManager.resetAndBroadcast(data.id, receivers)
+        if (wasSync) serverCtx.state.resetAndBroadcast(data.id, receivers)
 
         MessageUtil.sendMessage(player, "settedURL")
         return 1

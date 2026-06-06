@@ -1,8 +1,7 @@
 package com.dreamdisplays.server.listeners
 
-import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.PlayerManager
-import com.dreamdisplays.server.managers.SelectionManager
+import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
 import io.github.arsmotorin.ofrat.FabricOnly
@@ -25,13 +24,13 @@ import org.bukkit.event.entity.EntityExplodeEvent
  * Handles block breaking, explosions, and piston movements.
  */
 @Suppress("UNUSED")
-@PaperOnly class ProtectionListener : Listener {
+@PaperOnly class ProtectionListener(private val ctx: ServerContext) : Listener {
     /**
      * Handles block breaking events, checking if the block is protected and canceling if necessary.
      */
     @EventHandler fun onBlockBreak(event: BlockBreakEvent) {
         val loc = event.block.location
-        if (DisplayManager.isContains(loc) != null && PlayerManager.getVersion(event.player) == null) {
+        if (ctx.display.isContains(loc) != null && ctx.players.getVersion(event.player) == null) {
             MessageUtil.sendMessage(event.player, "displayBlockBreak")
         }
         cancelIfProtected(loc, event)
@@ -73,7 +72,7 @@ import org.bukkit.event.entity.EntityExplodeEvent
      * Checks if a location is in a protected area, considering both existing displays and current selections.
      */
     private fun isLocationProtected(loc: Location): Boolean =
-        DisplayManager.isContains(loc) != null || SelectionManager.isLocationSelected(loc)
+        ctx.display.isContains(loc) != null || ctx.selection.isLocationSelected(loc)
 }
 
 /** Fabric-specific implementation of [ProtectionListener]. */
@@ -85,13 +84,14 @@ import org.bukkit.event.entity.EntityExplodeEvent
     fun register() {
         PlayerBlockBreakEvents.BEFORE.register { world, player, pos, state, blockEntity ->
             val worldKey = RegionUtil.getLevelKey(world as ServerLevel)
+            val ctx = Server.context
 
-            val isProtected = DisplayManager.isContains(worldKey, pos) != null
-                    || SelectionManager.isLocationSelected(pos, worldKey)
+            val isProtected = ctx.display.isContains(worldKey, pos) != null
+                    || ctx.selection.isLocationSelected(pos, worldKey)
 
             if (isProtected) {
                 if (player is ServerPlayer) {
-                    if (PlayerManager.getVersion(player) == null) {
+                    if (ctx.players.getVersion(player) == null) {
                         MessageUtil.sendMessage(player, "displayBlockBreak")
                     }
                 }

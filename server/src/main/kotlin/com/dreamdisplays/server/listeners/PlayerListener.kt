@@ -2,8 +2,7 @@ package com.dreamdisplays.server.listeners
 
 import com.dreamdisplays.server.Main.Companion.config
 import com.dreamdisplays.server.Server
-import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.PlayerManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.meta.Scheduler
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.PlatformUtil
@@ -25,7 +24,7 @@ import org.jspecify.annotations.NullMarked
  * vanilla clients.
  */
 @Suppress("UNUSED")
-@PaperOnly @NullMarked class PlayerListener : Listener {
+@PaperOnly @NullMarked class PlayerListener(private val ctx: ServerContext) : Listener {
     private var hasValidatedWorld = false
 
     /**
@@ -35,10 +34,10 @@ import org.jspecify.annotations.NullMarked
     @EventHandler fun onPlayerJoin(event: PlayerJoinEvent) {
         val player = event.player
 
-        if (!hasValidatedWorld && DisplayManager.getDisplays().isNotEmpty()) {
+        if (!hasValidatedWorld && ctx.display.getDisplays().isNotEmpty()) {
             hasValidatedWorld = true
             Scheduler.runLater(40L) {
-                val removedDisplayUuids = DisplayManager.validateDisplaysAndCleanup()
+                val removedDisplayUuids = ctx.display.validateDisplaysAndCleanup()
                 if (removedDisplayUuids.isNotEmpty()) {
                     @Suppress("UNCHECKED_CAST")
                     PacketUtil.sendClearCache(Bukkit.getOnlinePlayers().toMutableList(), removedDisplayUuids)
@@ -47,22 +46,22 @@ import org.jspecify.annotations.NullMarked
         }
 
         if (!config.settings.modDetectionEnabled) return
-        if (DisplayManager.getDisplays().isEmpty()) return
+        if (ctx.display.getDisplays().isEmpty()) return
 
         // TODO: implement Folia-compatible entity scheduler for delayed player tasks
         if (PlatformUtil.isFolia) return
 
         Scheduler.runLater(600L) {
-            if (PlayerManager.getVersion(player) == null && !PlayerManager.hasBeenNotifiedAboutModRequired(player)) {
+            if (ctx.players.getVersion(player) == null && !ctx.players.hasBeenNotifiedAboutModRequired(player)) {
                 MessageUtil.sendMessage(player, "modRequired")
-                PlayerManager.setModRequiredNotified(player, true)
+                ctx.players.setModRequiredNotified(player, true)
             }
         }
     }
 
     /** Drops cached per-player state when a player disconnects. */
     @EventHandler fun onPlayerLeave(event: PlayerQuitEvent) {
-        PlayerManager.removeVersion(event.player)
+        ctx.players.removeVersion(event.player)
     }
 }
 
@@ -79,11 +78,12 @@ import org.jspecify.annotations.NullMarked
     fun register() {
         ServerPlayConnectionEvents.JOIN.register { handler, _, server ->
             val player = handler.player
+            val ctx = Server.context
 
-            if (!hasValidatedWorld && DisplayManager.getDisplays().isNotEmpty()) {
+            if (!hasValidatedWorld && ctx.display.getDisplays().isNotEmpty()) {
                 hasValidatedWorld = true
                 ServerScheduler.runLater(server, 40L) {
-                    val removedUuids = DisplayManager.validateDisplaysAndCleanup(server)
+                    val removedUuids = ctx.display.validateDisplaysAndCleanup(server)
                     if (removedUuids.isNotEmpty()) {
                         FabricPacketUtil.sendClearCache(server.playerList.players, removedUuids)
                     }
@@ -92,21 +92,21 @@ import org.jspecify.annotations.NullMarked
 
             val config = Server.config
             if (!config.settings.modDetectionEnabled) return@register
-            if (DisplayManager.getDisplays().isEmpty()) return@register
+            if (ctx.display.getDisplays().isEmpty()) return@register
 
             ServerScheduler.runLater(server, 600L) {
                 if (player.isAlive &&
-                    PlayerManager.getVersion(player) == null &&
-                    !PlayerManager.hasBeenNotifiedAboutModRequired(player)
+                    ctx.players.getVersion(player) == null &&
+                    !ctx.players.hasBeenNotifiedAboutModRequired(player)
                 ) {
                     MessageUtil.sendMessage(player, "modRequired")
-                    PlayerManager.setModRequiredNotified(player, true)
+                    ctx.players.setModRequiredNotified(player, true)
                 }
             }
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
-            PlayerManager.removeVersion(handler.player)
+            Server.context.players.removeVersion(handler.player)
         }
     }
 }

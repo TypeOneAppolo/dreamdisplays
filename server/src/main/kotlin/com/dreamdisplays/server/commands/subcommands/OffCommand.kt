@@ -2,7 +2,7 @@ package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
-import com.dreamdisplays.server.managers.PlayerManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.net.FabricPacketUtil
 import com.dreamdisplays.server.utils.net.PacketUtil
@@ -22,7 +22,7 @@ import org.bukkit.entity.Player
  * player when the caller holds the `toggleOthers` permission.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class OffCommand : SubCommand {
+@PaperOnly class OffCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "off"
     override val permission: String? = null
     override val playerOnly = false
@@ -37,7 +37,8 @@ import org.bukkit.entity.Player
             return
         }
 
-        if (!PlayerManager.isDisplaysEnabled(target)) {
+        val ctx = ctxProvider()
+        if (!ctx.players.isDisplaysEnabled(target.uniqueId)) {
             MessageUtil.sendMessage(target, "display.already-disabled")
             if (!selfTarget) {
                 MessageUtil.sendColoredMessage(sender, format(sender, "display.already-disabled.target", target.name))
@@ -45,7 +46,7 @@ import org.bukkit.entity.Player
             return
         }
 
-        PlayerManager.setDisplaysEnabled(target, false)
+        ctx.players.setDisplaysEnabled(target.uniqueId, false)
         PacketUtil.sendDisplayEnabled(target, false)
         MessageUtil.sendMessage(target, "display.disabled")
         if (!selfTarget) {
@@ -125,7 +126,8 @@ import org.bukkit.entity.Player
             return 0
         }
 
-        if (!PlayerManager.isDisplaysEnabled(target)) {
+        val serverCtx = Server.context
+        if (!serverCtx.players.isDisplaysEnabled(target.uuid)) {
             MessageUtil.sendMessage(target, "display.already-disabled")
             if (!selfTarget) {
                 val msg = config.getMessageForPlayer(self, "display.already-disabled.target") as? String
@@ -134,7 +136,7 @@ import org.bukkit.entity.Player
             return 1
         }
 
-        PlayerManager.setDisplaysEnabled(target, false)
+        serverCtx.players.setDisplaysEnabled(target.uuid, false)
         FabricPacketUtil.sendDisplayEnabled(target, false)
         MessageUtil.sendMessage(target, "display.disabled")
         if (!selfTarget) {

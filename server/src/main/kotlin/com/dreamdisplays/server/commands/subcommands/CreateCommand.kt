@@ -2,10 +2,9 @@ package com.dreamdisplays.server.commands.subcommands
 
 import com.dreamdisplays.server.Main
 import com.dreamdisplays.server.Server
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.datatypes.FabricSelectionData
 import com.dreamdisplays.server.datatypes.PaperSelectionData
-import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.SelectionManager
 import com.dreamdisplays.server.utils.MessageUtil
 import com.dreamdisplays.server.utils.RegionUtil
 import com.dreamdisplays.server.utils.net.FabricPacketUtil
@@ -29,7 +28,7 @@ import kotlin.math.abs
  * registers the resulting display.
  */
 @Deprecated("This command is being replaced by UI interface. Will be removed in a future update.")
-@PaperOnly class CreateCommand : SubCommand {
+@PaperOnly class CreateCommand(private val ctxProvider: () -> ServerContext) : SubCommand {
     override val name = "create"
     override val permission = Main.config.permissions.create
     override val playerOnly = true
@@ -37,8 +36,9 @@ import kotlin.math.abs
     /** Command execution logic. */
     override fun execute(sender: CommandSender, args: Array<String?>) {
         val player = (sender as? Player) ?: return
+        val ctx = ctxProvider()
 
-        val sel = SelectionManager.selectionPoints[player.uniqueId] as? PaperSelectionData
+        val sel = ctx.selection.selectionPoints[player.uniqueId] as? PaperSelectionData
             ?: return MessageUtil.sendMessageWithMaterials(
                 player, "noDisplayTerritories",
                 Main.config.settings.selectionMaterial, Main.config.settings.baseMaterial
@@ -54,22 +54,18 @@ import kotlin.math.abs
             onWrongStructure = { MessageUtil.sendMessageWithMaterials(player, "wrongStructure", Main.config.settings.baseMaterial) }
         ) ?: return
 
-        if (DisplayManager.isOverlaps(sel)) {
+        if (ctx.display.isOverlaps(sel)) {
             MessageUtil.sendMessage(player, "displayOverlap")
             return
         }
 
         val displayData = sel.generateDisplayData()
-        SelectionManager.selectionPoints.remove(player.uniqueId)
+        ctx.selection.selectionPoints.remove(player.uniqueId)
 
-        DisplayManager.register(displayData)
+        ctx.display.register(displayData)
         MessageUtil.sendMessage(player, "successfulCreation")
     }
 
-    /**
-     * Validates the player's current selection, enforces overlap and Y-range limits, and
-     * registers the resulting display.
-     */
     private fun validate(
         sel: PaperSelectionData,
         sendError: (String) -> Unit,
@@ -139,7 +135,8 @@ import kotlin.math.abs
         val player = ctx.source.entity as? ServerPlayer
             ?: return ctx.source.sendFailure(Component.literal("This command can only be used by a player.")).let { 0 }
 
-        val sel = SelectionManager.selectionPoints[player.uuid] as? FabricSelectionData
+        val serverCtx = Server.context
+        val sel = serverCtx.selection.selectionPoints[player.uuid] as? FabricSelectionData
             ?: return MessageUtil.sendMessageWithMaterials(
                 player, "noDisplayTerritories",
                 Server.config.settings.selectionMaterial, Server.config.settings.baseMaterial
@@ -155,18 +152,18 @@ import kotlin.math.abs
             onWrongStructure = { MessageUtil.sendMessageWithMaterials(player, "wrongStructure", Server.config.settings.baseMaterial) }
         ) ?: return 0
 
-        if (DisplayManager.isOverlaps(sel)) {
+        if (serverCtx.display.isOverlaps(sel)) {
             MessageUtil.sendMessage(player, "displayOverlap")
             return 0
         }
 
         val displayData = sel.generateDisplayData(player.uuid)
-        SelectionManager.selectionPoints.remove(player.uuid)
+        serverCtx.selection.selectionPoints.remove(player.uuid)
 
-        DisplayManager.register(displayData)
-        Server.storage?.saveDisplay(displayData)
+        serverCtx.display.register(displayData)
+        serverCtx.storage.saveDisplay(displayData)
 
-        val receivers = DisplayManager.getReceivers(displayData, ctx.source.server)
+        val receivers = serverCtx.display.getReceivers(displayData, ctx.source.server)
         FabricPacketUtil.sendDisplayInfo(receivers, displayData)
 
         MessageUtil.sendMessage(player, "successfulCreation")

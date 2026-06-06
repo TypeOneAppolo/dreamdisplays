@@ -3,8 +3,7 @@ package com.dreamdisplays.server.registrar
 import io.github.arsmotorin.ofrat.PaperOnly
 
 import com.dreamdisplays.server.Main
-import com.dreamdisplays.server.managers.DisplayManager
-import com.dreamdisplays.server.managers.StateManager
+import com.dreamdisplays.server.ServerContext
 import com.dreamdisplays.server.meta.Updater.checkForUpdates
 import com.dreamdisplays.server.scheduler.ProviderScheduler
 
@@ -17,14 +16,14 @@ import com.dreamdisplays.server.scheduler.ProviderScheduler
     private const val UPDATE_CHECK_INTERVAL_TICKS = 60L * 60L * TICKS_PER_SECOND
 
     /** Schedules the periodic display update tick and, when enabled, the hourly update check. */
-    fun runRepeatingTasks(plugin: Main) {
+    fun runRepeatingTasks(plugin: Main, ctx: ServerContext) {
         ProviderScheduler.adapter.runRepeatingAsync(
             plugin,
             DISPLAY_UPDATE_INTERVAL_TICKS,
             DISPLAY_UPDATE_INTERVAL_TICKS
         ) {
-            DisplayManager.updateAllDisplays()
-            StateManager.tickBroadcast()
+            ctx.display.updateAllDisplays()
+            ctx.state.tickBroadcast()
         }
         val settings = Main.config.settings
         if (settings.updatesEnabled) {
